@@ -1,0 +1,1000 @@
+import telebot
+from telebot import types
+import json
+import os
+from datetime import datetime
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'), override=True)
+except ImportError:
+    pass
+import random
+import string
+from telebot.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+from functools import wraps
+
+
+class BlueButton(types.InlineKeyboardButton):
+    """Inline-кнопка с синим фоном (style='primary', Telegram Bot API 9.4+)."""
+    def to_dict(self):
+        data = super().to_dict()
+        data['style'] = 'primary'
+        return data
+
+    def to_json(self):
+        import json as _json
+        return _json.dumps(self.to_dict())
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+if not BOT_TOKEN:
+    raise RuntimeError("Не задан BOT_TOKEN. В PowerShell выполните: $env:BOT_TOKEN=\"НОВЫЙ_ТОКЕН_ОТ_BOTFATHER\"")
+bot = telebot.TeleBot(BOT_TOKEN)
+OWNERS = [8989223069]
+FORMER_OWNER_IDS = {6129751292, 8620998059}
+ADMINS = OWNERS.copy()
+LOG_CHANNEL_ID = -1005944543805
+
+log_message_ids = {}
+user_states = {}
+photo_message_ids = {}
+user_data = {}
+referral_data = {}
+deal_creation_messages = {}
+deal_message_id = {}
+
+def load_data(filename):
+    try:
+        with open(filename, 'r') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+def save_data(data, filename):
+    with open(filename, 'w') as f:
+        json.dump(data, f, indent=4)
+        print(f"Сохранено в {filename}: {data}")
+
+ORDERS_FILE = 'orders.json'
+data = load_data('data.json')
+orders = load_data('orders.json')
+referral_data = load_data('referrals.json')
+try:
+    with open('admins.json', 'r') as f:
+        loaded_admins = json.load(f)
+        ADMINS.extend([admin for admin in loaded_admins if admin not in OWNERS and admin not in FORMER_OWNER_IDS])
+except FileNotFoundError:
+    pass
+
+def generate_deal_code():
+    return ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
+
+
+def amount_currency_label(currency):
+    """Human-readable label only; does not change payment processing."""
+    return {'TON': 'TON', 'Stars': 'Stars', 'RUB': 'рублей (RUB)'}.get(currency, currency or '')
+
+def blue_caption(content):
+    """Единое сине-голубое оформление экранов бота без декоративных линий."""
+    content = (content or "").strip()
+    header = "🔷 <b>GIFT GARANT</b>  💠\n\n"
+    footer = ("\n\n<i>💙 Gift Garant помогает организовать P2P-сделку "
+              "и следить за её этапами в одном чате.</i>")
+    if content.startswith("🔷 <b>GIFT GARANT</b>"):
+        return content
+    # Telegram photo captions are limited to 1024 characters.
+    if len(header) + len(content) + len(footer) > 1024:
+        return content
+    return header + content + footer
+
+
+# Централизованно оформляем все последующие изменения подписи к ava.jpg.
+_original_edit_message_caption = bot.edit_message_caption
+
+def _edit_message_caption_blue(*args, **kwargs):
+    if kwargs.get('caption') is not None:
+        kwargs['caption'] = blue_caption(kwargs['caption'])
+    elif len(args) >= 3 and args[2] is not None:
+        args = list(args)
+        args[2] = blue_caption(args[2])
+        args = tuple(args)
+    return _original_edit_message_caption(*args, **kwargs)
+
+bot.edit_message_caption = _edit_message_caption_blue
+
+
+def render_photo_menu(chat_id, caption, markup):
+    """Показывает меню на существующей фотографии или отправляет новую."""
+    message_id = photo_message_ids.get(chat_id)
+    if message_id:
+        try:
+            bot.edit_message_caption(
+                chat_id=chat_id,
+                message_id=message_id,
+                caption=caption,
+                reply_markup=markup,
+                parse_mode='HTML'
+            )
+            return
+        except telebot.apihelper.ApiTelegramException:
+            pass
+
+    with open('ava.jpg', 'rb') as photo:
+        sent_message = bot.send_photo(
+            chat_id,
+            photo,
+            caption=blue_caption(caption),
+            reply_markup=markup,
+            parse_mode='HTML'
+        )
+    photo_message_ids[chat_id] = sent_message.message_id
+
+
+def send_main_menu(chat_id):
+    """Главное меню со всеми прежними действиями; выбор роли — внутри создания сделки."""
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        BlueButton("🔹 Войти по коду", callback_data='join_deal_by_code'),
+        BlueButton("🔷 Создать сделку", callback_data='create_deal'),
+        BlueButton("💳 Реквизиты", callback_data='manage_details'),
+        BlueButton("🔹 Мои сделки", callback_data='my_deals'),
+        BlueButton("💱 Обменник", callback_data='exchange'),
+        BlueButton("🔗 Рефералы", callback_data='referral_link'),
+        BlueButton("🛟 Поддержка", url="https://t.me/giftgarantotcdeals")
+    )
+    render_photo_menu(
+        chat_id,
+        "<b>🔷 Добро пожаловать в Gift Garant!</b>\n\n"
+        "Gift Garant помогает организовать P2P-сделку: указать условия, "
+        "выбрать способ оплаты и следить за основными этапами — от создания "
+        "до подтверждения получения.\n\n"
+        "<b>🔹 Выберите нужное действие:</b>",
+        markup
+    )
+
+
+def show_buyer_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        BlueButton("🔹 Войти по коду", callback_data='join_deal_by_code'),
+        BlueButton("💱 Обменник", callback_data='exchange'),
+        BlueButton("🔗 Рефералы", callback_data='referral_link'),
+        BlueButton("🛟 Поддержка", url="https://t.me/giftgarantotcdeals")
+    )
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+    render_photo_menu(chat_id, "<b>🔷 Меню покупателя</b>\n\nВыберите нужное действие:", markup)
+
+
+def show_seller_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        BlueButton("💳 Реквизиты", callback_data='manage_details'),
+        BlueButton("🔷 Создать сделку", callback_data='create_deal'),
+        BlueButton("🔹 Мои сделки", callback_data='my_deals'),
+        BlueButton("💱 Обменник", callback_data='exchange'),
+        BlueButton("🔗 Рефералы", callback_data='referral_link'),
+        BlueButton("🛟 Поддержка", url="https://t.me/giftgarantotcdeals")
+    )
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+    render_photo_menu(chat_id, "<b>🔷 Меню продавца</b>\n\nВыберите нужное действие:", markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'role_buyer')
+def role_buyer(call):
+    bot.answer_callback_query(call.id)
+    show_buyer_menu(call.message.chat.id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'role_seller')
+def role_seller(call):
+    bot.answer_callback_query(call.id)
+    show_seller_menu(call.message.chat.id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'join_deal_by_code')
+def join_deal_by_code(call):
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    user_states[chat_id] = 'waiting_for_buyer_deal_code'
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(BlueButton("🔹 Отмена", callback_data='back_to_menu'))
+    render_photo_menu(
+        chat_id,
+        "<b>🔑 Введите код сделки</b>\n\n"
+        "Отправьте код, который вам дал продавец. Также можно открыть персональную ссылку сделки.",
+        markup
+    )
+
+
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_buyer_deal_code')
+def process_buyer_deal_code(message):
+    chat_id = message.chat.id
+    deal_code = (message.text or '').strip()
+    if not deal_code:
+        bot.send_message(chat_id, "Отправьте код сделки текстом.")
+        return
+    user_states.pop(chat_id, None)
+    if deal_code not in orders:
+        bot.send_message(chat_id, "❌ Сделка с таким кодом не найдена. Проверьте код и попробуйте снова.")
+        return
+    handle_deal_start(message, deal_code, message.from_user.id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'my_deals')
+def my_deals(call):
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    seller_id = call.from_user.id
+    seller_deals = [
+        (code, deal) for code, deal in orders.items()
+        if str(deal.get('seller_id')) == str(seller_id)
+    ]
+    if not seller_deals:
+        text = "📋 <b>У вас пока нет созданных сделок.</b>"
+    else:
+        status_names = {
+            'open': 'Открыта',
+            'paid': 'Ожидает подтверждения оплаты',
+            'payment_check_requested': 'Ожидает проверки оплаты администратором',
+            'confirmed_payment': 'Оплата подтверждена',
+            'sent_payment': 'Товар отправлен'
+        }
+        lines = ["📋 <b>Ваши сделки:</b>"]
+        for code, deal in seller_deals[-20:]:
+            status = status_names.get(deal.get('status'), deal.get('status', 'Неизвестно'))
+            lines.append(
+                f"\n• <code>#{code}</code> — {deal.get('amount', '?')} "
+                f"{amount_currency_label(deal.get('currency', ''))} — {status}"
+            )
+        text = "\n".join(lines)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(BlueButton("🔹 В меню продавца", callback_data='role_seller'))
+    render_photo_menu(chat_id, text, markup)
+
+
+def log_to_channel(message):
+    try:
+        bot.send_message(LOG_CHANNEL_ID, message, parse_mode='HTML')
+    except telebot.apihelper.ApiTelegramException as e:
+        print(f"Ошибка отправки в лог-канал: {e}")
+        # Можно добавить альтернативное логгирование, например в файл
+        with open('error_log.txt', 'a', encoding='utf-8') as f:
+            f.write(f"{datetime.now()}: {message}\n")
+
+def admin_only(handler):
+    @wraps(handler)
+    def wrapped(message):
+        if message.from_user.id not in ADMINS:
+            return
+        return handler(message)
+    return wrapped
+
+def main_admin_only(handler):
+    @wraps(handler)
+    def wrapped(message):
+        if message.from_user.id not in OWNERS:
+            bot.send_message(message.chat.id, "Эта команда доступна только владельцам бота.")
+            return
+        return handler(message)
+    return wrapped
+
+def get_admins_list():
+    admins_list = []
+    for admin_id in ADMINS:
+        try:
+            username = bot.get_chat(admin_id).username if bot.get_chat(admin_id).username else "Нет username"
+            admins_list.append(f"@{username} (ID: {admin_id})")
+        except telebot.apihelper.ApiTelegramException:
+            admins_list.append(f"Недоступно (ID: {admin_id})")
+    return "\n".join(admins_list) if admins_list else "Список админов пуст."
+
+@bot.message_handler(commands=['start'])
+def start(message):
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    start_parameter = message.text.split(' ', 1)[1].strip() if len(message.text.split(' ', 1)) > 1 else None
+    ref_code = start_parameter if start_parameter and start_parameter.startswith('ref_') else None
+    deal_code = start_parameter if start_parameter and not ref_code else None
+
+    if ref_code:
+        handle_referral(message, ref_code, user_id)
+        send_main_menu(chat_id)
+        return
+
+    if deal_code:
+        handle_deal_start(message, deal_code, user_id)
+        return
+
+    send_main_menu(chat_id)
+
+    if str(user_id) not in data:
+        data[str(user_id)] = {'successful_deals': 0}
+        save_data(data, 'data.json')
+
+def handle_referral(message, ref_code, user_id):
+    referrer_id = ref_code.split('_')[1]
+    if str(user_id) == referrer_id:
+        bot.send_message(message.chat.id, "Вы не можете быть своим собственным рефералом!")
+        return
+
+    bot.send_message(message.chat.id, f"Вы были приглашены пользователем {referrer_id}!")
+
+    if str(user_id) not in data:
+        data[str(user_id)] = {'successful_deals': 0, 'referrer': referrer_id}
+    else:
+        data[str(user_id)]['referrer'] = referrer_id
+    save_data(data, 'data.json')
+
+@bot.callback_query_handler(func=lambda call: call.data == 'referral_link')
+def referral_link(call):
+    chat_id = call.message.chat.id
+    user_id = call.from_user.id
+    bot_username = bot.get_me().username
+
+    ref_link = f"https://t.me/{bot_username}?start=ref_{user_id}"
+
+    num_referrals = 0
+    earned_from_referrals = 0.0
+    if str(user_id) in referral_data:
+        num_referrals = referral_data[str(user_id)]['referrals']
+        earned_from_referrals = referral_data[str(user_id)]['earned']
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item_back_to_menu = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item_back_to_menu)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption=f"🔗 Ваша реферальная ссылка:\n\n"
+                                     f"<code>{ref_link}</code>\n\n"
+                                     f"👥 <b>Количество рефералов:</b> {num_referrals}\n"
+                                     f"💰 <b>Заработано с рефералов:</b> {earned_from_referrals:.1f} TON\n"
+                                     f"40% от комиссии бота",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'manage_details')
+def manage_details(call):
+    chat_id = call.message.chat.id
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("💎 TON-кошелёк", callback_data='add_ton_wallet')
+    item2 = BlueButton("💳 Банковская карта", callback_data='add_card')
+    item3 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1, item2, item3)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption="<b>📥 Управление реквизитами</b>\n\n"
+                                     "<i>Используйте кнопки ниже чтобы добавить/изменить реквизиты</i>👇",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'add_ton_wallet')
+def add_ton_wallet(call):
+    chat_id = call.message.chat.id
+
+    user_states[chat_id] = 'waiting_for_ton_wallet'
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item_back_to_menu = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item_back_to_menu)
+
+    if str(call.from_user.id) in data and 'ton' in data[str(call.from_user.id)]:
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption=f"<b>🔑 Ваш текущий TON-кошелек:</b> <code>{data[str(call.from_user.id)]['ton']}</code>\n\n"
+                                         "Отправьте новый адрес кошелька для изменения или нажмите кнопку ниже для возврата в меню.",
+                                 parse_mode='HTML', reply_markup=markup)
+    else:
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="<b>🔑 Добавьте ваш TON-кошелек:</b>\n\nПожалуйста, отправьте адрес вашего кошелька",
+                                 parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'add_card')
+def add_card(call):
+    chat_id = call.message.chat.id
+
+    user_states[chat_id] = 'waiting_for_card'
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item_back_to_menu = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item_back_to_menu)
+
+    if str(call.from_user.id) in data and 'card' in data[str(call.from_user.id)]:
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption=f"<b>💳 Ваши текущие реквизиты карты:</b> <code>{data[str(call.from_user.id)]['card']}</code>\n\n"
+                                         "Отправьте новые реквизиты для изменения или нажмите кнопку ниже для возврата в меню.",
+                                 parse_mode='HTML', reply_markup=markup)
+    else:
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="<b>💳 Добавьте ваши реквизиты:</b>\n\n"
+                                         "Пожалуйста, отправьте реквизиты в таком формате:\n\n"
+                                         "<code>1234567891012345</code>",
+                                 parse_mode='HTML', reply_markup=markup)
+
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_ton_wallet')
+def process_ton_wallet(message):
+    chat_id = message.chat.id
+    ton_wallet = message.text
+    user_id = message.from_user.id
+
+    if str(user_id) not in data:
+        data[str(user_id)] = {}
+    data[str(user_id)]['ton'] = ton_wallet
+    save_data(data, 'data.json')
+
+    user_states.pop(chat_id)
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption=f"<b>🔑 Ваш текущий TON-кошелек:</b> <code>{ton_wallet}</code>\n\n"
+                                     "Отправьте новый адрес кошелька для изменения или нажмите кнопку ниже для возврата в меню.",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_card')
+def process_card(message):
+    chat_id = message.chat.id
+    card_details = message.text
+    user_id = message.from_user.id
+
+    if str(user_id) not in data:
+        data[str(user_id)] = {}
+    data[str(user_id)]['card'] = card_details
+    save_data(data, 'data.json')
+
+    user_states.pop(chat_id)
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption=f"<b>💳 Ваши текущие реквизиты карты:</b> <code>{card_details}</code>\n\n"
+                                     "Отправьте новые реквизиты для изменения или нажмите кнопку ниже для возврата в меню.",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'create_deal')
+def create_deal(call):
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+
+    # Красивый выбор роли в две колонки; остальные кнопки главного меню сохранены.
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        BlueButton("🔹 Покупатель", callback_data='create_role_buyer'),
+        BlueButton("🔷 Продавец", callback_data='create_role_seller')
+    )
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+
+    bot.edit_message_caption(
+        chat_id=chat_id,
+        message_id=photo_message_ids[chat_id],
+        caption="<b>🔹 СОЗДАНИЕ СДЕЛКИ</b>\n\n"
+                "Кем вы будете в этой сделке?\n"
+                "Выберите свою роль:",
+        parse_mode='HTML',
+        reply_markup=markup
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'create_role_buyer')
+def create_role_buyer(call):
+    """Покупатель начинает создание новой сделки и затем приглашает продавца."""
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    user_states[chat_id] = 'waiting_for_deal_amount'
+    user_data[chat_id] = {
+        'currency': 'TON',
+        'payment_method': None,
+        'creator_role': 'buyer'
+    }
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        BlueButton("💱 Изменить валюту", callback_data='change_currency'),
+        BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    )
+    bot.edit_message_caption(
+        chat_id=chat_id,
+        message_id=photo_message_ids[chat_id],
+        caption=("<b>🔷 СОЗДАНИЕ СДЕЛКИ КАК ПОКУПАТЕЛЬ</b>\n\n"
+                 "Укажите сумму покупки. После создания вы получите персональную ссылку "
+                 "и сможете отправить её продавцу для подключения к сделке.\n\n"
+                 "Выберите подпись суммы кнопкой «Изменить валюту» и введите число, например: <code>100.5</code>"),
+        parse_mode='HTML',
+        reply_markup=markup
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'create_role_seller')
+def create_role_seller(call):
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        BlueButton("💎 TON-кошелёк", callback_data='deal_ton'),
+        BlueButton("💳 Банковская карта", callback_data='deal_card'),
+        BlueButton("⭐ Telegram Stars", callback_data='deal_stars'),
+        BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    )
+    bot.edit_message_caption(
+        chat_id=chat_id,
+        message_id=photo_message_ids[chat_id],
+        caption="<b>💠 РОЛЬ: ПРОДАВЕЦ</b>\n\n"
+                "Выберите удобный способ получения оплаты:",
+        parse_mode='HTML',
+        reply_markup=markup
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data == 'deal_ton')
+def deal_ton(call):
+    chat_id = call.message.chat.id
+    user_id = call.from_user.id
+
+    if str(user_id) not in data or 'ton' not in data[str(user_id)]:
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        item1 = BlueButton("📩 Управление реквизитами", callback_data='manage_details')
+        markup.add(item1)
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="❌ <b>Сначала добавьте реквизиты перед созданием сделки.</b>",
+                                 parse_mode='HTML', reply_markup=markup)
+    else:
+        user_states[chat_id] = 'waiting_for_deal_amount'
+        user_data[chat_id] = {'currency': 'TON', 'payment_method': 'ton'}
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
+        item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+        markup.add(item1, item2)
+
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="💼 <b>Создание сделки</b>\n\n"
+                                         "Введите сумму TON сделки в формате: <code>100.5</code>",
+                                 parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'deal_card')
+def deal_card(call):
+    chat_id = call.message.chat.id
+    user_id = call.from_user.id
+
+    if str(user_id) not in data or 'card' not in data[str(user_id)]:
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        item1 = BlueButton("📩 Управление реквизитами", callback_data='manage_details')
+        markup.add(item1)
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="❌ <b>Сначала добавьте ваш номер карты перед созданием сделки.</b>",
+                                 parse_mode='HTML', reply_markup=markup)
+    else:
+        user_states[chat_id] = 'waiting_for_deal_amount'
+        user_data[chat_id] = {'currency': 'TON', 'payment_method': 'card'}
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
+        item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+        markup.add(item1, item2)
+
+        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                                 caption="💼 <b>Создание сделки</b>\n\n"
+                                         "Введите сумму TON сделки в формате: <code>100.5</code>",
+                                 parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'deal_stars')
+def deal_stars(call):
+    chat_id = call.message.chat.id
+    user_id = call.from_user.id
+
+    user_states[chat_id] = 'waiting_for_deal_amount'
+    user_data[chat_id] = {'currency': 'Stars', 'payment_method': 'stars'}
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item2)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption="💼 <b>Создание сделки</b>\n\nВведите сумму Stars сделки в формате: <code>100.5</code>",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'change_currency')
+def change_currency(call):
+    chat_id = call.message.chat.id
+    markup = types.InlineKeyboardMarkup(row_width=2)
+
+    # Для сделки, создаваемой покупателем, выбирается только подпись единицы суммы.
+    # Это не подключает новый способ оплаты и не выполняет конвертацию валют.
+    if user_data.get(chat_id, {}).get('creator_role') == 'buyer':
+        markup.add(
+            BlueButton("TON 💎", callback_data='select_currency_TON'),
+            BlueButton("Stars ⭐", callback_data='select_currency_Stars'),
+            BlueButton("Рубли (RUB) 🇷🇺", callback_data='select_currency_RUB')
+        )
+    else:
+        item1 = BlueButton("RUB 🇷🇺", callback_data='select_currency_RUB')
+        item2 = BlueButton("UAH 🇺🇦", callback_data='select_currency_UAH')
+        item3 = BlueButton("KZT 🇰🇿", callback_data='select_currency_KZT')
+        item4 = BlueButton("BYN 🇧🇾", callback_data='select_currency_BYN')
+        item5 = BlueButton("UZS 🇺🇿", callback_data='select_currency_UZS')
+        item6 = BlueButton("KGS 🇰🇬", callback_data='select_currency_KGS')
+        item7 = BlueButton("AZN 🇦🇿", callback_data='select_currency_AZN')
+        item8 = BlueButton("TON 💎", callback_data='select_currency_TON')
+        markup.add(item1, item2, item3, item4)
+        markup.add(item5, item6, item7, item8)
+
+    markup.add(BlueButton("🔹 Назад", callback_data='back_to_deal_amount'))
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption="💱 <b>Выберите подпись валюты для суммы:</b>",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('select_currency_'))
+def select_currency(call):
+    chat_id = call.message.chat.id
+    currency = call.data.split('_', 2)[2]
+
+    user_data[chat_id]['currency'] = currency
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
+    item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1, item2)
+
+    currency_label = {'TON': 'TON', 'Stars': 'Stars', 'RUB': 'рублей (RUB)'}.get(currency, currency)
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption=f"💼 <b>Создание сделки</b>\n\n"
+                                     f"Введите сумму {currency_label} в формате: <code>100.5</code>\n\n"
+                                     "<i>Выбор меняет только обозначение суммы, а не способ оплаты.</i>",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'back_to_deal_amount')
+def back_to_deal_amount(call):
+    chat_id = call.message.chat.id
+    currency = user_data[chat_id]['currency']
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
+    item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1, item2)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption=f"💼 <b>Создание сделки</b>\n\n"
+                                     f"Введите сумму {currency} сделки в формате: <code>100.5</code>",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_deal_amount')
+def process_deal_amount(message):
+    chat_id = message.chat.id
+    amount = message.text
+
+    try:
+        amount = float(amount)
+    except ValueError:
+        bot.send_message(chat_id, "❌ Некорректный формат суммы. Используйте формат 100.5")
+        return
+
+    user_data[chat_id]['deal_amount'] = amount
+    user_states[chat_id] = 'waiting_for_deal_description'
+    currency = user_data[chat_id]['currency']
+    bot.send_message(chat_id, "<b>Опишите предмет сделки:</b>\n\n"
+                             "<blockquote><i>Например: <a href=\"https://t.me/nft/PlushPepe-111\">https://t.me/nft/PlushPepe-111</a>\n"
+                             "или просто текстовое описание товара</i></blockquote>",
+                     parse_mode='HTML')
+
+@bot.callback_query_handler(func=lambda call: call.data == 'confirm_send_gift')
+def confirm_send_gift(call):
+    chat_id = call.message.chat.id
+    
+    # Удаляем сообщение с кнопкой
+    try:
+        bot.delete_message(chat_id, call.message.message_id)
+    except telebot.apihelper.ApiTelegramException:
+        pass
+    
+    # Отправляем сообщение о подтверждении
+    bot.send_message(chat_id, "✅ Вы подтвердили отправку подарка менеджеру. Теперь введите описание сделки:")
+@bot.message_handler(commands=['buy'])
+@admin_only
+def buy_command(message):
+    deal_code = message.text.split(' ')[1] if len(message.text.split(' ')) > 1 else None
+    if not deal_code:
+        bot.send_message(message.chat.id, "Пожалуйста, укажите код сделки после команды /buy")
+        return
+    process_buy(message.chat.id, deal_code, message.from_user.id)
+
+def process_buy(admin_chat_id, deal_code, admin_id):
+    if deal_code and deal_code in orders:
+        deal = orders[deal_code]
+        seller_id = deal['seller_id']
+        try:
+            seller_username = bot.get_chat(seller_id).username if bot.get_chat(seller_id).username else "Нет username"
+            admin_username = bot.get_chat(admin_id).username if bot.get_chat(admin_id).username else "Нет username"
+        except telebot.apihelper.ApiTelegramException:
+            seller_username = "Недоступно"
+            admin_username = "Недоступно"
+
+        orders[deal_code]['status'] = 'paid'
+        orders[deal_code]['buyer_id'] = admin_id
+        save_data(orders, 'orders.json')
+
+        print(f"После /buy: orders[{deal_code}] = {orders[deal_code]}")
+
+        # Уведомление админу с кнопкой подтверждения оплаты
+        admin_message = f"✅ Вы подтвердили отправку подарка для сделки #{deal_code}.\nОжидайте подтверждение от покупателя."
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        item_confirm_payment = BlueButton("✅ Подтвердить оплату", callback_data=f"confirm_payment_by_admin_{deal_code}")
+        markup.add(item_confirm_payment)
+        bot.send_message(admin_chat_id, admin_message, reply_markup=markup)
+
+#         log_message = f"""
+# 🛠 <b>Лог команды /buy</b>
+#
+# 🔷 <b>Админ:</b> @{admin_username}
+# 🔷 <b>Сделка:</b> <code>#{deal_code}</code>
+# 🔷 <b>Описание:</b> <code>{deal['description']}</code>
+# 🔷 <b>Статус:</b> <code>paid</code>
+# 🔷 <b>Покупатель:</b> <code>@{admin_username}</code>
+# """
+#         log_to_channel(log_message)
+    else:
+        bot.send_message(admin_chat_id, "Сделка не найдена.")
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_payment_by_admin_'))
+@admin_only
+def confirm_payment_by_admin(call):
+    chat_id = call.message.chat.id
+    try:
+        deal_code = call.data.replace('confirm_payment_by_admin_', '')
+        print(f"Извлеченный deal_code: {deal_code}")
+    except Exception as e:
+        print(f"Ошибка при извлечении deal_code: {e}")
+        bot.send_message(chat_id, "Произошла ошибка при обработке запроса.")
+        return
+
+    print(f"Перед подтверждением оплаты: orders = {orders}")
+    print(f"Проверяем deal_code: {deal_code}")
+
+    if deal_code and deal_code in orders:
+        deal = orders[deal_code]
+        if deal.get('status') not in ('paid', 'payment_check_requested'):
+            bot.answer_callback_query(call.id, "Запрос уже обработан или сделка не ожидает проверки.", show_alert=True)
+            return
+
+        orders[deal_code]['status'] = 'confirmed_payment'
+        orders[deal_code].pop('payment_previous_status', None)
+        save_data(orders, 'orders.json')
+
+        seller_id = deal['seller_id']
+        buyer_id = deal.get('buyer_id')
+        try:
+            seller_username = bot.get_chat(seller_id).username if bot.get_chat(seller_id).username else "Нет username"
+            admin_username = bot.get_chat(call.from_user.id).username if bot.get_chat(call.from_user.id).username else "Нет username"
+            buyer_username = bot.get_chat(buyer_id).username if buyer_id and bot.get_chat(buyer_id).username else "Нет username"
+        except telebot.apihelper.ApiTelegramException:
+            seller_username = "Недоступно"
+            admin_username = "Недоступно"
+            buyer_username = "Недоступно"
+
+        # Уведомление продавцу
+        seller_message = f"✅ Оплата подтверждена для сделки {deal_code}.\n\n" \
+                         f"<b>Сумма:</b> <code>{deal['amount']} {amount_currency_label(deal['currency'])}</code>\n" \
+                         f"<b>Описание:</b> <code>{deal['description']}</code>\n\n" \
+                         f"❗️ <b>Пожалуйста, передайте NFT-подарок:</b>\n" \
+                         f"Администратору Gift Garant на аккаунт: <a href=\"https://t.me/giftgarantotcdeals\">Telegram ID 8989223069</a>.\n\n" \
+                         f"⚠️ <b>Обратите внимание:</b>\n" \
+                         f"➤ Передайте подарок именно этому аккаунту, а не покупателю напрямую.\n" \
+                         f"➤ Это стандартный процесс обработки сделки через администратора Gift Garant.\n\n" \
+                         f"<b>После отправки подарка администратору:</b>\n" \
+                         f"Подтвердите действие кнопкой ниже:"
+        
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        item_confirm_send = BlueButton("✅ Я отправил подарок", callback_data=f"confirm_send_{deal_code}")
+        item_support_pls = BlueButton("🔹 Тех. Поддержка", url="https://t.me/giftgarantotcdeals")
+        markup.add(item_confirm_send)
+        markup.add(item_support_pls)
+        bot.send_message(seller_id, seller_message, reply_markup=markup, parse_mode='HTML')
+
+        # Уведомление покупателю
+        if buyer_id:
+            buyer_message = f"💳 <b>Оплата по сделке #{deal_code} подтверждена.</b>\n" \
+                            f"<b>Продавец:</b> @{seller_username}\n" \
+                            f"<b>Сумма:</b> <code>{deal['amount']} {amount_currency_label(deal['currency'])}</code>\n" \
+                            f"<b>Описание:</b> <code>{deal['description']}</code>\n\n" \
+                            f"Ожидайте, пока продавец отправит товар/услугу."
+            bot.send_message(buyer_id, buyer_message, parse_mode='HTML')
+
+        # Обновление сообщения админу
+        bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id,
+                              text=f"✅ Оплата подтверждена для сделки #{deal_code}.\nОжидайте подтверждение от покупателя.")
+
+        # Редактируем существующее сообщение в логе
+        if deal_code in log_message_ids:
+            updated_log_message = f"""
+🛠 <b>Пользователь присоединился к сделке</b>
+
+🔷 <b>Покупатель:</b> @{buyer_username} ({buyer_id})
+🔷 <b>Сделка:</b> #{deal_code}
+🔷 <b>Продавец:</b> @{seller_username} ({seller_id})
+🔷 <b>Оплату подтвердил:</b> @{admin_username} ({call.from_user.id})
+"""
+            try:
+                bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=log_message_ids[deal_code],
+                                      text=updated_log_message, parse_mode='HTML')
+            except telebot.apihelper.ApiTelegramException as e:
+                print(f"Не удалось отредактировать сообщение в логе: {e}")
+                # Если не удалось отредактировать, можно отправить новое сообщение
+                bot.send_message(LOG_CHANNEL_ID, updated_log_message, parse_mode='HTML')
+    else:
+        bot.send_message(chat_id, f"Сделка #{deal_code} не найдена. Возможно, она была удалена или не сохранена.")
+@bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_payment_by_seller_'))
+def confirm_payment_by_seller(call):
+    chat_id = call.message.chat.id
+    deal_code = call.data.split('_')[3]
+
+    if deal_code and deal_code in orders:
+        deal = orders[deal_code]
+        if deal['status'] != 'paid':
+            bot.send_message(chat_id, "Оплата уже подтверждена или сделка имеет другой статус.")
+            return
+
+        orders[deal_code]['status'] = 'confirmed_payment'
+
+        seller_id = deal['seller_id']
+        buyer_id = deal.get('buyer_id')
+        try:
+            seller_username = bot.get_chat(seller_id).username if bot.get_chat(seller_id).username else "Нет username"
+        except telebot.apihelper.ApiTelegramException:
+            seller_username = "Недоступно"
+
+        bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id,
+                              text=f"✅ Оплата по сделке #{deal_code} успешно подтверждена.\n\nТеперь отправьте покупателю товар/услугу.")
+
+        if buyer_id:
+            admin_message = f"💳 <b>Оплата по сделке #{deal_code} подтверждена продавцом (@{seller_username}).</b>\n\nПродавец должен отправить товар/услугу."
+            markup = types.InlineKeyboardMarkup(row_width=1)
+            item_confirm_send = BlueButton("✅ Подтвердить отправку", callback_data=f"confirm_send_{deal_code}")
+            markup.add(item_confirm_send)
+            bot.send_message(buyer_id, admin_message, reply_markup=markup, parse_mode='HTML')
+
+        save_data(orders, 'orders.json')
+
+        log_message = f"""
+🛠 <b>Оплата подтверждена продавцом</b>
+
+🔷 <b>Сделка:</b> <code>#{deal_code}</code>
+🔷 <b>Продавец:</b> <code>@{seller_username}</code>
+🔷 <b>Статус:</b> <code>confirmed_payment</code>
+"""
+        log_to_channel(log_message)
+    else:
+        bot.send_message(chat_id, "Сделка не найдена.")
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_send_'))
+def confirm_send(call):
+    chat_id = call.message.chat.id
+    deal_code = call.data.split('_')[2]
+
+    if deal_code and deal_code in orders:
+        deal = orders[deal_code]
+        buyer_id = deal.get('buyer_id')
+
+        if not buyer_id:
+            bot.send_message(chat_id, "Ошибка: покупатель не найден.")
+            return
+
+        # Уведомление продавцу (текущему пользователю, который нажал "Я отправил подарок") в HTML-формате
+        seller_message = f"✅ Вы подтвердили отправку подарка для сделки <b>#{deal_code}</b>.\nОжидайте подтверждение от покупателя."
+        markup_seller = types.InlineKeyboardMarkup(row_width=1)
+        item_support = BlueButton("🔹 Тех. Поддержка", url="https://t.me/giftgarantotcdeals")
+        markup_seller.add(item_support)
+        bot.send_message(chat_id, seller_message, reply_markup=markup_seller, parse_mode='HTML')
+
+        # Уведомление покупателю (админу) в HTML-формате
+        admin_message = f"🎁 Продавец подтвердил отправку подарка для сделки <b>#{deal_code}</b>.\nПожалуйста, подтвердите получение."
+        markup_buyer = types.InlineKeyboardMarkup(row_width=1)
+        item_confirm_receive = BlueButton("✅ Подтвердить получение", callback_data=f"confirm_receive_{deal_code}")
+        markup_buyer.add(item_confirm_receive)
+        bot.send_message(buyer_id, admin_message, reply_markup=markup_buyer, parse_mode='HTML')
+
+        try:
+            bot.delete_message(chat_id, call.message.message_id)
+        except telebot.apihelper.ApiTelegramException:
+            pass
+        save_data(orders, 'orders.json')
+
+#         log_message = f"""
+# 🛠 <b>Продавец подтвердил отправку</b>
+#
+# 🔷 <b>Сделка:</b> <code>#{deal_code}</code>
+# 🔷 <b>Статус:</b> <code>Ожидание подтверждения получения</code>
+# """
+#         log_to_channel(log_message)
+    else:
+        bot.send_message(chat_id, "Сделка не найдена.")
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_receive_'))
+def confirm_receive(call):
+    chat_id = call.message.chat.id
+    deal_code = call.data.split('_')[2]
+    if deal_code and deal_code in orders:
+        buyer_id = call.from_user.id
+        seller_id = orders[deal_code]['seller_id']
+
+        if str(seller_id) not in data:
+            data[str(seller_id)] = {'successful_deals': 0}
+        if str(buyer_id) not in data:
+            data[str(buyer_id)] = {'successful_deals': 0}
+
+        try:
+            seller_username = bot.get_chat(seller_id).username if bot.get_chat(seller_id).username else "Нет username"
+            buyer_username = bot.get_chat(buyer_id).username if bot.get_chat(buyer_id).username else "Нет username"
+        except telebot.apihelper.ApiTelegramException:
+            seller_username = "Недоступно"
+            buyer_username = "Недоступно"
+
+        data[str(seller_id)]['successful_deals'] += 1
+        data[str(buyer_id)]['successful_deals'] += 1
+        save_data(data, 'data.json')
+        del orders[deal_code]
+        save_data(orders, 'orders.json')
+
+        # Уведомление покупателю (админу)
+        bot.send_message(chat_id, f"✅ Вы подтвердили получение подарка для сделки <b>#{deal_code}</b>. Сделка успешно завершена!", parse_mode='HTML')
+
+        # Уведомление продавцу в HTML-формате
+        seller_message = f"✅ Сделка <b>#{deal_code}</b> успешно завершена!\nПокупатель <b>@{buyer_username}</b> подтвердил получение подарка."
+        bot.send_message(seller_id, seller_message, parse_mode='HTML')
+
+        try:
+            bot.delete_message(chat_id, call.message.message_id)
+        except telebot.apihelper.ApiTelegramException:
+            pass
+
+#         log_message = f"""
+# 🛠 <b>Сделка успешно завершена</b>
+#
+# 🔷 <b>Сделка:</b> <code>#{deal_code}</code>
+# 🔷 <b>Продавец:</b> <code>@{seller_username}</code>
+# 🔷 <b>Покупатель:</b> <code>@{buyer_username}</code>
+# """
+#         log_to_channel(log_message)
+    else:
+        bot.send_message(chat_id, "Сделка не найдена.")
+
+EXCHANGE_RATES = {
+    'RUB': 306.94,
+    'UAH': 151.79,
+    'KZT': 1835.68,
+    'BYN': 11.95,
+    'UZS': 47210.63,
+    'KGS': 312.59
+}
+
+EXCHANGE_LIMITS = {
+    'min': 1,
+    'max': 1999.9
+}
+
+@bot.callback_query_handler(func=lambda call: call.data == 'exchange')
+def exchange_menu(call):
+    chat_id = call.message.chat.id
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("💎 TON -> RUB 🇷🇺 (306.94)", callback_data='exchange_RUB')
+    item2 = BlueButton("💎 TON -> UAH 🇺🇦 (151.79)", callback_data='exchange_UAH')
+    item3 = BlueButton("💎 TON -> KZT 🇰🇿 (1835.68)", callback_data='exchange_KZT')
+    item4 = BlueButton("💎 TON -> BYN 🇧🇾 (11.95)", callback_data='exchange_BYN')
+    item5 = BlueButton("💎 TON -> UZS 🇺🇿 (47210.63)", callback_data='exchange_UZS')
+    item6 = BlueButton("💎 TON -> KGS 🇰🇬 (312.59)", callback_data='exchange_KGS')
+    item7 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1, item2, item3, item4, item5, item6, item7)
+
+    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
+                             caption="💱 <b>Выберите валюту для обмена</b> 👇",
+                             parse_mode='HTML', reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('exchange_'))
+def select_currency(call):
+    chat_id = call.message.chat.id
+    currency = call.data.split('_')[1]
+    rate = EXCHANGE_RATES[currency]
+
+    user_data[chat_id] = {'exchange_currency': currency, 'rate': rate}
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    item1 = BlueButton("Начать обмен 💱", callback_data=f'start_exchange_{currency}')
+    item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
+    markup.add(item1, item2)
