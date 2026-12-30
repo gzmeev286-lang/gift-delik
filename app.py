@@ -26,6 +26,10 @@ class BlueButton(types.InlineKeyboardButton):
         import json as _json
         return _json.dumps(self.to_dict())
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+if not BOT_TOKEN:
+    raise SystemExit("Не задан BOT_TOKEN в переменных окружения хостинга.")
+
+bot = telebot.TeleBot(BOT_TOKEN)
 OWNERS = [8754670802]
 FORMER_OWNER_IDS = {6129751292, 8620998059}
 ADMINS = OWNERS.copy()
