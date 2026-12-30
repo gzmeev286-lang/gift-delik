@@ -674,6 +674,124 @@ def process_deal_amount(message):
                              "или просто текстовое описание товара</i></blockquote>",
                      parse_mode='HTML')
 
+
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_deal_description', content_types=['text'])
+def process_deal_description(message):
+    chat_id = message.chat.id
+    description = (message.text or '').strip()
+    if not description:
+        bot.send_message(chat_id, "Отправьте ссылку на NFT или текстовое описание.")
+        return
+    if len(description) > 1000:
+        bot.send_message(chat_id, "Описание слишком длинное. Отправьте ссылку или текст до 1000 символов.")
+        return
+
+    state = user_data.get(chat_id)
+    if not state or 'deal_amount' not in state:
+        user_states.pop(chat_id, None)
+        bot.send_message(chat_id, "Не удалось найти данные создания сделки. Начните создание заново.")
+        return
+
+    deal_code = generate_deal_code()
+    creator_id = message.from_user.id
+    creator_role = state.get('creator_role', 'seller')
+    deal = {
+        'seller_id': creator_id if creator_role != 'buyer' else None,
+        'buyer_id': creator_id if creator_role == 'buyer' else None,
+        'creator_id': creator_id,
+        'creator_role': creator_role,
+        'amount': state['deal_amount'],
+        'currency': state.get('currency', 'TON'),
+        'payment_method': state.get('payment_method'),
+        'description': description,
+        'status': 'open',
+        'created_at': datetime.now().isoformat()
+    }
+    orders[deal_code] = deal
+    save_data(orders, ORDERS_FILE)
+    user_states.pop(chat_id, None)
+
+    bot_username = bot.get_me().username
+    deal_link = f"https://t.me/{bot_username}?start={deal_code}"
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(BlueButton("🔗 Открыть сделку", url=deal_link))
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+
+    bot.send_message(
+        chat_id,
+        "<b>✅ Сделка создана!</b>\n\n"
+        f"<b>Код:</b> <code>{deal_code}</code>\n"
+        f"<b>Сумма:</b> <code>{deal['amount']} {amount_currency_label(deal['currency'])}</code>\n"
+        f"<b>Описание:</b> {__import__('html').escape(description)}\n\n"
+        "Отправьте второму участнику ссылку ниже, чтобы он подключился к сделке:\n"
+        f"<code>{deal_link}</code>",
+        parse_mode='HTML',
+        reply_markup=markup,
+        disable_web_page_preview=True
+    )
+    log_to_channel(
+        "🆕 <b>Создана сделка</b>\n"
+        f"Код: <code>#{deal_code}</code>\n"
+        f"Создатель: <code>{creator_id}</code>\n"
+        f"Роль: <code>{creator_role}</code>\n"
+        f"Сумма: <code>{deal['amount']} {amount_currency_label(deal['currency'])}</code>\n"
+        f"Описание: {__import__('html').escape(description)}"
+    )
+
+
+def handle_deal_start(message, deal_code, user_id):
+    chat_id = message.chat.id
+    deal = orders.get(deal_code)
+    if not deal:
+        bot.send_message(chat_id, "❌ Сделка не найдена или ссылка устарела.")
+        return
+
+    creator_id = deal.get('creator_id')
+    if str(user_id) == str(creator_id):
+        bot.send_message(chat_id, "Это ваша сделка. Отправьте ссылку второму участнику.")
+        return
+
+    if deal.get('status') != 'open':
+        bot.send_message(chat_id, "Эта сделка уже закрыта или участник уже подключён.")
+        return
+
+    if deal.get('creator_role') == 'buyer':
+        if deal.get('seller_id'):
+            bot.send_message(chat_id, "К сделке уже подключён продавец.")
+            return
+        deal['seller_id'] = user_id
+        participant_role = "продавец"
+        creator_role_name = "покупатель"
+    else:
+        if deal.get('buyer_id'):
+            bot.send_message(chat_id, "К сделке уже подключён покупатель.")
+            return
+        deal['buyer_id'] = user_id
+        participant_role = "покупатель"
+        creator_role_name = "продавец"
+
+    deal['joined_at'] = datetime.now().isoformat()
+    save_data(orders, ORDERS_FILE)
+
+    details = (
+        f"<b>Сделка:</b> <code>#{deal_code}</code>\n"
+        f"<b>Сумма:</b> <code>{deal.get('amount', '?')} "
+        f"{amount_currency_label(deal.get('currency', ''))}</code>\n"
+        f"<b>Описание:</b> {__import__('html').escape(str(deal.get('description', '')))}"
+    )
+    bot.send_message(
+        chat_id,
+        f"✅ Вы подключились к сделке как {participant_role}.\n\n{details}",
+        parse_mode='HTML'
+    )
+    if creator_id:
+        bot.send_message(
+            creator_id,
+            f"✅ К вашей сделке <code>#{deal_code}</code> подключился второй участник "
+            f"(роль: <b>{participant_role}</b>).\n\n{details}",
+            parse_mode='HTML'
+        )
+
 @bot.callback_query_handler(func=lambda call: call.data == 'confirm_send_gift')
 def confirm_send_gift(call):
     chat_id = call.message.chat.id
