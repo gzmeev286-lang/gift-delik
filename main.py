@@ -675,10 +675,11 @@ def process_deal_amount(message):
                      parse_mode='HTML')
 
 
-@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_deal_description', content_types=['text'])
+@bot.message_handler(func=lambda message: user_states.get(message.chat.id) == 'waiting_for_deal_description')
 def process_deal_description(message):
     chat_id = message.chat.id
-    description = (message.text or '').strip()
+    description = (message.text or message.caption or '').strip()
+    print(f"Получено описание сделки от {message.from_user.id}; тип={message.content_type}; длина={len(description)}")
     if not description:
         bot.send_message(chat_id, "Отправьте ссылку на NFT или текстовое описание.")
         return
