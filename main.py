@@ -30,7 +30,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 if not BOT_TOKEN:
     raise RuntimeError("Не задан BOT_TOKEN. В PowerShell выполните: $env:BOT_TOKEN=\"НОВЫЙ_ТОКЕН_ОТ_BOTFATHER\"")
 bot = telebot.TeleBot(BOT_TOKEN)
-OWNERS = [8989223069]
+OWNERS = [8754670802]
 FORMER_OWNER_IDS = {6129751292, 8620998059}
 ADMINS = OWNERS.copy()
 LOG_CHANNEL_ID = -1005944543805
@@ -1034,46 +1034,11 @@ def confirm_payment_by_admin(call):
         bot.send_message(chat_id, f"Сделка #{deal_code} не найдена. Возможно, она была удалена или не сохранена.")
 @bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_payment_by_seller_'))
 def confirm_payment_by_seller(call):
-    chat_id = call.message.chat.id
-    deal_code = call.data.split('_')[3]
-
-    if deal_code and deal_code in orders:
-        deal = orders[deal_code]
-        if deal['status'] != 'paid':
-            bot.send_message(chat_id, "Оплата уже подтверждена или сделка имеет другой статус.")
-            return
-
-        orders[deal_code]['status'] = 'confirmed_payment'
-
-        seller_id = deal['seller_id']
-        buyer_id = deal.get('buyer_id')
-        try:
-            seller_username = bot.get_chat(seller_id).username if bot.get_chat(seller_id).username else "Нет username"
-        except telebot.apihelper.ApiTelegramException:
-            seller_username = "Недоступно"
-
-        bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id,
-                              text=f"✅ Оплата по сделке #{deal_code} успешно подтверждена.\n\nТеперь отправьте покупателю товар/услугу.")
-
-        if buyer_id:
-            admin_message = f"💳 <b>Оплата по сделке #{deal_code} подтверждена продавцом (@{seller_username}).</b>\n\nПродавец должен отправить товар/услугу."
-            markup = types.InlineKeyboardMarkup(row_width=1)
-            item_confirm_send = BlueButton("✅ Подтвердить отправку", callback_data=f"confirm_send_{deal_code}")
-            markup.add(item_confirm_send)
-            bot.send_message(buyer_id, admin_message, reply_markup=markup, parse_mode='HTML')
-
-        save_data(orders, 'orders.json')
-
-        log_message = f"""
-🛠 <b>Оплата подтверждена продавцом</b>
-
-🔷 <b>Сделка:</b> <code>#{deal_code}</code>
-🔷 <b>Продавец:</b> <code>@{seller_username}</code>
-🔷 <b>Статус:</b> <code>confirmed_payment</code>
-"""
-        log_to_channel(log_message)
-    else:
-        bot.send_message(chat_id, "Сделка не найдена.")
+    bot.answer_callback_query(
+        call.id,
+        "Оплату подтверждает только администратор после ручной проверки.",
+        show_alert=True
+    )
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_send_'))
 def confirm_send(call):
@@ -1324,30 +1289,17 @@ def del_admin_command(message):
     bot.send_message(message.chat.id, f"✅ Администратор <code>{target_id}</code> удалён.\n\n{get_admins_list()}", parse_mode='HTML')
 
 
-@bot.message_handler(commands=['set_my_deals'])
+@bot.message_handler(commands=['my_deals_count'])
 @admin_only
-def set_my_deals_command(message):
-    parts = (message.text or '').split()
-    if len(parts) < 2:
-        bot.send_message(message.chat.id, "Использование: /set_my_deals ЧИСЛО")
-        return
-    try:
-        count = int(parts[1])
-        if count < 0 or count > 1000000:
-            raise ValueError()
-    except ValueError:
-        bot.send_message(message.chat.id, "Укажите целое число от 0 до 1000000.")
-        return
+def my_deals_count_command(message):
     user_id = str(message.from_user.id)
-    data.setdefault(user_id, {'successful_deals': 0})
-    previous = int(data[user_id].get('successful_deals', 0) or 0)
-    data[user_id]['successful_deals'] = count
-    data[user_id]['successful_deals_adjustment'] = {
-        'previous': previous, 'new': count, 'by': message.from_user.id,
-        'at': datetime.now().isoformat(), 'note': 'admin_manual_adjustment'
-    }
-    save_data(data, 'data.json')
-    bot.send_message(message.chat.id, f"✅ Ваш счётчик успешных сделок скорректирован: {previous} → {count}.")
+    count = int(data.get(user_id, {}).get('successful_deals', 0) or 0)
+    bot.send_message(
+        message.chat.id,
+        f"📊 Ваше подтверждённое количество завершённых сделок: <b>{count}</b>. "
+        "Счётчик увеличивается после завершения сделки.",
+        parse_mode='HTML'
+    )
 
 
 @bot.callback_query_handler(func=lambda call: call.data == 'exchange')
