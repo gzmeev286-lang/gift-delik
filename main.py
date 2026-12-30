@@ -998,7 +998,6 @@ def select_currency(call):
     item1 = BlueButton("Начать обмен 💱", callback_data=f'start_exchange_{currency}')
     item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
     markup.add(item1, item2)
-    if __name__ == "__main__":
+if __name__ == "__main__":
     print("Gift Delik запущен")
     bot.infinity_polling(skip_pending=True)
-    
