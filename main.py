@@ -227,7 +227,7 @@ def my_deals(call):
     seller_id = call.from_user.id
     seller_deals = [
         (code, deal) for code, deal in orders.items()
-        if str(deal.get('seller_id')) == str(seller_id)
+        if str(deal.get('seller_id')) == str(seller_id) or str(deal.get('buyer_id')) == str(seller_id)
     ]
     if not seller_deals:
         text = "📋 <b>У вас пока нет созданных сделок.</b>"
@@ -478,37 +478,28 @@ def create_deal(call):
 
 @bot.callback_query_handler(func=lambda call: call.data == 'create_role_buyer')
 def create_role_buyer(call):
-    """Покупатель начинает создание новой сделки и затем приглашает продавца."""
     bot.answer_callback_query(call.id)
     chat_id = call.message.chat.id
-    user_states[chat_id] = 'waiting_for_deal_amount'
-    user_data[chat_id] = {
-        'currency': 'TON',
-        'payment_method': None,
-        'creator_role': 'buyer'
-    }
-
+    user_data[chat_id] = {'creator_role': 'buyer', 'role': 'buyer'}
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        BlueButton("💱 Изменить валюту", callback_data='change_currency'),
+        BlueButton("💎 TON", callback_data='deal_ton'),
+        BlueButton("💳 Банковская карта", callback_data='deal_card'),
+        BlueButton("⭐ Telegram Stars", callback_data='deal_stars'),
         BlueButton("🔹 В главное меню", callback_data='back_to_menu')
     )
     bot.edit_message_caption(
-        chat_id=chat_id,
-        message_id=photo_message_ids[chat_id],
-        caption=("<b>🔷 СОЗДАНИЕ СДЕЛКИ КАК ПОКУПАТЕЛЬ</b>\n\n"
-                 "Укажите сумму покупки. После создания вы получите персональную ссылку "
-                 "и сможете отправить её продавцу для подключения к сделке.\n\n"
-                 "Выберите подпись суммы кнопкой «Изменить валюту» и введите число, например: <code>100.5</code>"),
-        parse_mode='HTML',
-        reply_markup=markup
+        chat_id=chat_id, message_id=photo_message_ids[chat_id],
+        caption="<b>🔷 СОЗДАНИЕ СДЕЛКИ КАК ПОКУПАТЕЛЬ</b>\n\n"
+                "Выберите способ оплаты, который будет указан в условиях сделки:",
+        parse_mode='HTML', reply_markup=markup
     )
-
 
 @bot.callback_query_handler(func=lambda call: call.data == 'create_role_seller')
 def create_role_seller(call):
     bot.answer_callback_query(call.id)
     chat_id = call.message.chat.id
+    user_data[chat_id] = {'creator_role': 'seller', 'role': 'seller'}
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
         BlueButton("💎 TON-кошелёк", callback_data='deal_ton'),
@@ -517,79 +508,95 @@ def create_role_seller(call):
         BlueButton("🔹 В главное меню", callback_data='back_to_menu')
     )
     bot.edit_message_caption(
-        chat_id=chat_id,
-        message_id=photo_message_ids[chat_id],
-        caption="<b>💠 РОЛЬ: ПРОДАВЕЦ</b>\n\n"
-                "Выберите удобный способ получения оплаты:",
-        parse_mode='HTML',
-        reply_markup=markup
+        chat_id=chat_id, message_id=photo_message_ids[chat_id],
+        caption="<b>💠 РОЛЬ: ПРОДАВЕЦ</b>\n\nВыберите удобный способ получения оплаты:",
+        parse_mode='HTML', reply_markup=markup
     )
-
 
 @bot.callback_query_handler(func=lambda call: call.data == 'deal_ton')
 def deal_ton(call):
     chat_id = call.message.chat.id
     user_id = call.from_user.id
-
-    if str(user_id) not in data or 'ton' not in data[str(user_id)]:
+    role = user_data.get(chat_id, {}).get('role', 'seller')
+    creator_role = user_data.get(chat_id, {}).get('creator_role', role)
+    if role == 'seller' and not data.get(str(user_id), {}).get('ton'):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        item1 = BlueButton("📩 Управление реквизитами", callback_data='manage_details')
-        markup.add(item1)
-        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
-                                 caption="❌ <b>Сначала добавьте реквизиты перед созданием сделки.</b>",
-                                 parse_mode='HTML', reply_markup=markup)
-    else:
-        user_states[chat_id] = 'waiting_for_deal_amount'
-        user_data[chat_id] = {'currency': 'TON', 'payment_method': 'ton'}
-        markup = types.InlineKeyboardMarkup(row_width=1)
-        item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
-        item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
-        markup.add(item1, item2)
-
-        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
-                                 caption="💼 <b>Создание сделки</b>\n\n"
-                                         "Введите сумму TON сделки в формате: <code>100.5</code>",
-                                 parse_mode='HTML', reply_markup=markup)
+        markup.add(BlueButton("📩 Управление реквизитами", callback_data='manage_details'))
+        markup.add(BlueButton("🔹 Назад", callback_data='create_deal'))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_caption(
+            chat_id=chat_id, message_id=photo_message_ids[chat_id],
+            caption="❌ <b>Сначала добавьте TON-кошелёк в разделе «Реквизиты».</b>",
+            parse_mode='HTML', reply_markup=markup
+        )
+        return
+    user_states[chat_id] = 'waiting_for_deal_amount'
+    user_data.setdefault(chat_id, {}).update({
+        'role': role, 'creator_role': creator_role,
+        'currency': 'TON', 'payment_method': 'ton'
+    })
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(BlueButton("💱 Изменить валюту", callback_data='change_currency'))
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+    bot.answer_callback_query(call.id)
+    bot.edit_message_caption(
+        chat_id=chat_id, message_id=photo_message_ids[chat_id],
+        caption="💼 <b>Создание сделки</b>\n\nВведите сумму TON, например: <code>5.5</code>\n"
+                "<i>После фактической оплаты покупатель сможет отметить её для ручной проверки администратором.</i>",
+        parse_mode='HTML', reply_markup=markup
+    )
 
 @bot.callback_query_handler(func=lambda call: call.data == 'deal_card')
 def deal_card(call):
     chat_id = call.message.chat.id
     user_id = call.from_user.id
-
-    if str(user_id) not in data or 'card' not in data[str(user_id)]:
+    role = user_data.get(chat_id, {}).get('role', 'seller')
+    creator_role = user_data.get(chat_id, {}).get('creator_role', role)
+    if role == 'seller' and not data.get(str(user_id), {}).get('card'):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        item1 = BlueButton("📩 Управление реквизитами", callback_data='manage_details')
-        markup.add(item1)
-        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
-                                 caption="❌ <b>Сначала добавьте ваш номер карты перед созданием сделки.</b>",
-                                 parse_mode='HTML', reply_markup=markup)
-    else:
-        user_states[chat_id] = 'waiting_for_deal_amount'
-        user_data[chat_id] = {'currency': 'TON', 'payment_method': 'card'}
-        markup = types.InlineKeyboardMarkup(row_width=1)
-        item1 = BlueButton("💱 Изменить валюту", callback_data='change_currency')
-        item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
-        markup.add(item1, item2)
-
-        bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
-                                 caption="💼 <b>Создание сделки</b>\n\n"
-                                         "Введите сумму TON сделки в формате: <code>100.5</code>",
-                                 parse_mode='HTML', reply_markup=markup)
+        markup.add(BlueButton("📩 Управление реквизитами", callback_data='manage_details'))
+        markup.add(BlueButton("🔹 Назад", callback_data='create_deal'))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_caption(
+            chat_id=chat_id, message_id=photo_message_ids[chat_id],
+            caption="❌ <b>Сначала добавьте банковские реквизиты в разделе «Реквизиты».</b>",
+            parse_mode='HTML', reply_markup=markup
+        )
+        return
+    user_states[chat_id] = 'waiting_for_deal_amount'
+    user_data.setdefault(chat_id, {}).update({
+        'role': role, 'creator_role': creator_role,
+        'currency': 'RUB', 'payment_method': 'card'
+    })
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(BlueButton("💱 Изменить валюту", callback_data='change_currency'))
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+    bot.answer_callback_query(call.id)
+    bot.edit_message_caption(
+        chat_id=chat_id, message_id=photo_message_ids[chat_id],
+        caption="💼 <b>Создание сделки</b>\n\nВведите сумму в RUB, например: <code>1000</code>",
+        parse_mode='HTML', reply_markup=markup
+    )
 
 @bot.callback_query_handler(func=lambda call: call.data == 'deal_stars')
 def deal_stars(call):
     chat_id = call.message.chat.id
-    user_id = call.from_user.id
-
+    role = user_data.get(chat_id, {}).get('role', 'seller')
+    creator_role = user_data.get(chat_id, {}).get('creator_role', role)
     user_states[chat_id] = 'waiting_for_deal_amount'
-    user_data[chat_id] = {'currency': 'Stars', 'payment_method': 'stars'}
+    user_data.setdefault(chat_id, {}).update({
+        'role': role, 'creator_role': creator_role,
+        'currency': 'Stars', 'payment_method': 'stars'
+    })
     markup = types.InlineKeyboardMarkup(row_width=1)
-    item2 = BlueButton("🔹 В главное меню", callback_data='back_to_menu')
-    markup.add(item2)
-
-    bot.edit_message_caption(chat_id=chat_id, message_id=photo_message_ids[chat_id],
-                             caption="💼 <b>Создание сделки</b>\n\nВведите сумму Stars сделки в формате: <code>100.5</code>",
-                             parse_mode='HTML', reply_markup=markup)
+    markup.add(BlueButton("🔹 В главное меню", callback_data='back_to_menu'))
+    bot.answer_callback_query(call.id)
+    bot.edit_message_caption(
+        chat_id=chat_id, message_id=photo_message_ids[chat_id],
+        caption="💼 <b>Создание сделки</b>\n\nВведите количество Stars, например: <code>100</code>\n"
+                "<i>После фактической оплаты покупатель сможет отметить её для ручной проверки администратором.</i>",
+        parse_mode='HTML', reply_markup=markup
+    )
 
 @bot.callback_query_handler(func=lambda call: call.data == 'change_currency')
 def change_currency(call):
@@ -740,6 +747,83 @@ def process_deal_description(message):
     )
 
 
+def send_deal_info(chat_id, deal_code, user_id, deal):
+    buyer_id = deal.get('buyer_id')
+    seller_id = deal.get('seller_id')
+    is_buyer = buyer_id is not None and str(user_id) == str(buyer_id)
+    other_id = seller_id if is_buyer else buyer_id
+    other_role = 'продавец' if is_buyer else 'покупатель'
+    try:
+        other_username = (bot.get_chat(other_id).username or "Нет username") if other_id else "Ещё не присоединился"
+    except Exception:
+        other_username = "Недоступно"
+
+    import html
+    description_raw = str(deal.get('description', '—'))
+    description = html.escape(description_raw)
+    nft_url = next(
+        (line.strip() for line in description_raw.splitlines()
+         if line.strip().startswith(("https://t.me/nft/", "http://t.me/nft/"))),
+        ""
+    )
+    if nft_url:
+        description = f'<a href="{html.escape(nft_url, quote=True)}">Открыть NFT</a>\n{html.escape(nft_url)}'
+
+    amount = html.escape(str(deal.get('amount', '—')))
+    currency = html.escape(str(deal.get('currency', '')))
+    method_value = deal.get('payment_method')
+    method_labels = {'ton': 'TON', 'card': 'Банковская карта', 'stars': 'Telegram Stars'}
+    method = html.escape(method_labels.get(method_value, str(method_value or 'Не указан')))
+    message_text = (
+        f"🔷 <b>Информация о сделке #{html.escape(str(deal_code))}</b>\n\n"
+        f"👤 <b>Ваша роль:</b> {'покупатель' if is_buyer else 'продавец'}\n"
+        f"👤 <b>{other_role.capitalize()}:</b> {html.escape(str(other_username))}\n"
+        f"🖼️ <b>Предмет сделки:</b> {description}\n"
+        f"💰 <b>Сумма:</b> <code>{amount} {currency}</code>\n"
+        f"💳 <b>Способ оплаты:</b> {method}\n"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    if is_buyer:
+        seller_data = data.get(str(seller_id), {}) if seller_id else {}
+        if method_value == 'card':
+            requisites = seller_data.get('card')
+            label = 'Реквизиты карты продавца'
+        elif method_value == 'ton':
+            requisites = seller_data.get('ton')
+            label = 'TON-кошелёк продавца'
+        else:
+            requisites = None
+            label = 'Реквизиты для Stars'
+        if method_value in ('card', 'ton'):
+            if requisites:
+                message_text += f"\n💠 <b>{label}:</b> <code>{html.escape(str(requisites))}</code>"
+            else:
+                message_text += f"\n⚠️ <b>{label} не указаны.</b> Не переводите средства, пока не получите и не проверите реквизиты."
+        else:
+            message_text += "\n⚠️ Согласуйте с продавцом точный способ передачи Stars."
+        if deal.get('status') == 'open':
+            message_text += (
+                "\n\nПосле фактической оплаты нажмите кнопку ниже. "
+                "Это только уведомит администратора: бот не принимает и не списывает средства. "
+                "Администратор проверит поступление вручную."
+            )
+            markup.add(BlueButton("✅ Я оплатил", callback_data=f"confirm_payment_{deal_code}"))
+        elif deal.get('status') == 'paid':
+            message_text += "\n\n⏳ Заявка об оплате отправлена. Ожидается ручная проверка администратора."
+        elif deal.get('status') == 'confirmed_payment':
+            message_text += "\n\n✅ Оплата подтверждена администратором. Ожидайте дальнейших действий."
+    else:
+        if deal.get('status') == 'paid':
+            message_text += "\n\n⏳ Покупатель заявил об оплате. Ожидается проверка администратора."
+        elif deal.get('status') == 'confirmed_payment':
+            message_text += "\n\n✅ Оплата подтверждена. Продавцу отправлена инструкция по передаче NFT."
+        else:
+            message_text += "\n\nПроверьте описание и условия сделки."
+    markup.add(BlueButton("🔄 Обновить информацию", callback_data=f"refresh_deal_{deal_code}"))
+    sent = bot.send_message(chat_id, message_text, parse_mode='HTML', reply_markup=markup, disable_web_page_preview=False)
+    deal_message_id[chat_id] = sent.message_id
+
+
 def handle_deal_start(message, deal_code, user_id):
     chat_id = message.chat.id
     deal = orders.get(deal_code)
@@ -751,7 +835,6 @@ def handle_deal_start(message, deal_code, user_id):
     if str(user_id) == str(creator_id):
         bot.send_message(chat_id, "Это ваша сделка. Отправьте ссылку второму участнику.")
         return
-
     if deal.get('status') != 'open':
         bot.send_message(chat_id, "Эта сделка уже закрыта или участник уже подключён.")
         return
@@ -760,38 +843,52 @@ def handle_deal_start(message, deal_code, user_id):
         if deal.get('seller_id'):
             bot.send_message(chat_id, "К сделке уже подключён продавец.")
             return
+        method = deal.get('payment_method')
+        seller_data = data.get(str(user_id), {})
+        if method == 'ton' and not seller_data.get('ton'):
+            bot.send_message(chat_id, "Чтобы присоединиться продавцом, сначала добавьте TON-кошелёк в разделе «Реквизиты».")
+            return
+        if method == 'card' and not seller_data.get('card'):
+            bot.send_message(chat_id, "Чтобы присоединиться продавцом, сначала добавьте банковские реквизиты в разделе «Реквизиты».")
+            return
         deal['seller_id'] = user_id
         participant_role = "продавец"
-        creator_role_name = "покупатель"
     else:
         if deal.get('buyer_id'):
             bot.send_message(chat_id, "К сделке уже подключён покупатель.")
             return
         deal['buyer_id'] = user_id
         participant_role = "покупатель"
-        creator_role_name = "продавец"
 
     deal['joined_at'] = datetime.now().isoformat()
     save_data(orders, ORDERS_FILE)
-
-    details = (
-        f"<b>Сделка:</b> <code>#{deal_code}</code>\n"
-        f"<b>Сумма:</b> <code>{deal.get('amount', '?')} "
-        f"{amount_currency_label(deal.get('currency', ''))}</code>\n"
-        f"<b>Описание:</b> {__import__('html').escape(str(deal.get('description', '')))}"
-    )
-    bot.send_message(
-        chat_id,
-        f"✅ Вы подключились к сделке как {participant_role}.\n\n{details}",
-        parse_mode='HTML'
-    )
+    send_deal_info(chat_id, deal_code, user_id, deal)
     if creator_id:
-        bot.send_message(
-            creator_id,
-            f"✅ К вашей сделке <code>#{deal_code}</code> подключился второй участник "
-            f"(роль: <b>{participant_role}</b>).\n\n{details}",
-            parse_mode='HTML'
-        )
+        send_deal_info(creator_id, deal_code, creator_id, deal)
+    log_to_channel(
+        f"🤝 <b>Участник присоединился к сделке</b>\n"
+        f"<b>Сделка:</b> <code>#{deal_code}</code>\n"
+        f"<b>Новая роль:</b> {participant_role}\n"
+        f"<b>ID участника:</b> <code>{user_id}</code>"
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('refresh_deal_'))
+def refresh_deal_info(call):
+    deal_code = call.data[len('refresh_deal_'):]
+    deal = orders.get(deal_code)
+    if not deal:
+        bot.answer_callback_query(call.id, "Сделка не найдена.", show_alert=True)
+        return
+    if str(call.from_user.id) not in (str(deal.get('buyer_id')), str(deal.get('seller_id'))):
+        bot.answer_callback_query(call.id, "Вы не участник этой сделки.", show_alert=True)
+        return
+    try:
+        bot.delete_message(call.message.chat.id, call.message.message_id)
+    except Exception:
+        pass
+    send_deal_info(call.message.chat.id, deal_code, call.from_user.id, deal)
+    bot.answer_callback_query(call.id, "Информация обновлена")
 
 @bot.callback_query_handler(func=lambda call: call.data == 'confirm_send_gift')
 def confirm_send_gift(call):
@@ -888,22 +985,19 @@ def confirm_payment_by_admin(call):
             buyer_username = "Недоступно"
 
         # Уведомление продавцу
+        recipient_id = 8754670802
         seller_message = f"✅ Оплата подтверждена для сделки {deal_code}.\n\n" \
                          f"<b>Сумма:</b> <code>{deal['amount']} {amount_currency_label(deal['currency'])}</code>\n" \
-                         f"<b>Описание:</b> <code>{deal['description']}</code>\n\n" \
-                         f"❗️ <b>Пожалуйста, передайте NFT-подарок:</b>\n" \
-                         f"Администратору Gift Garant на аккаунт: <a href=\"https://t.me/giftgarantotcdeals\">Telegram ID 8989223069</a>.\n\n" \
-                         f"⚠️ <b>Обратите внимание:</b>\n" \
-                         f"➤ Передайте подарок именно этому аккаунту, а не покупателю напрямую.\n" \
-                         f"➤ Это стандартный процесс обработки сделки через администратора Gift Garant.\n\n" \
-                         f"<b>После отправки подарка администратору:</b>\n" \
-                         f"Подтвердите действие кнопкой ниже:"
+                         f"<b>Описание:</b> {__import__('html').escape(str(deal.get('description', '—')))}\n\n" \
+                         f"❗️ <b>Передайте NFT получателю Gift Garant:</b>\n" \
+                         f"<a href=\"tg://user?id={recipient_id}\">Открыть аккаунт получателя</a>.\n\n" \
+                         f"После фактической передачи подтвердите действие кнопкой ниже."
         
         markup = types.InlineKeyboardMarkup(row_width=2)
+        item_recipient = BlueButton("🎁 Перейти к получателю NFT", url="tg://user?id=8754670802")
         item_confirm_send = BlueButton("✅ Я отправил подарок", callback_data=f"confirm_send_{deal_code}")
-        item_support_pls = BlueButton("🔹 Тех. Поддержка", url="https://t.me/giftgarantotcdeals")
+        markup.add(item_recipient)
         markup.add(item_confirm_send)
-        markup.add(item_support_pls)
         bot.send_message(seller_id, seller_message, reply_markup=markup, parse_mode='HTML')
 
         # Уведомление покупателю
@@ -1086,6 +1180,175 @@ EXCHANGE_LIMITS = {
     'min': 1,
     'max': 1999.9
 }
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_payment_'))
+def confirm_payment(call):
+    deal_code = call.data[len('confirm_payment_'):]
+    deal = orders.get(deal_code)
+    if not deal:
+        bot.answer_callback_query(call.id, "Сделка не найдена.", show_alert=True)
+        return
+    if str(call.from_user.id) != str(deal.get('buyer_id')):
+        bot.answer_callback_query(call.id, "Отметить оплату может только покупатель.", show_alert=True)
+        return
+    if deal.get('status') != 'open':
+        bot.answer_callback_query(call.id, "Сделка уже оплачена или закрыта.", show_alert=True)
+        return
+    if not deal.get('seller_id'):
+        bot.answer_callback_query(call.id, "Сначала дождитесь подключения продавца.", show_alert=True)
+        return
+
+    deal['status'] = 'paid'
+    deal['buyer_claimed_payment_at'] = datetime.now().isoformat()
+    save_data(orders, ORDERS_FILE)
+    amount = deal.get('amount', '—')
+    currency = amount_currency_label(deal.get('currency', ''))
+    description = __import__('html').escape(str(deal.get('description', '—')))
+    admin_markup = types.InlineKeyboardMarkup(row_width=1)
+    admin_markup.add(BlueButton("✅ Подтвердить оплату", callback_data=f"confirm_payment_by_admin_{deal_code}"))
+    admin_text = (
+        f"💳 <b>Проверка оплаты — сделка #{deal_code}</b>\n\n"
+        f"<b>Покупатель ID:</b> <code>{deal.get('buyer_id')}</code>\n"
+        f"<b>Продавец ID:</b> <code>{deal.get('seller_id')}</code>\n"
+        f"<b>Сумма:</b> <code>{amount} {currency}</code>\n"
+        f"<b>Описание:</b> {description}\n\n"
+        "Проверьте фактическое поступление средств вручную. Подтверждайте только после проверки."
+    )
+    delivered = False
+    for admin_id in ADMINS:
+        try:
+            bot.send_message(admin_id, admin_text, parse_mode='HTML', reply_markup=admin_markup)
+            delivered = True
+        except Exception as exc:
+            print(f"Не удалось уведомить администратора {admin_id}: {exc}")
+    bot.answer_callback_query(call.id, "Заявка отправлена администратору.")
+    try:
+        bot.edit_message_text(
+            "⏳ <b>Заявка об оплате отправлена.</b>\nАдминистратор должен вручную проверить фактическое поступление средств.",
+            chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode='HTML'
+        )
+    except Exception:
+        bot.send_message(call.message.chat.id, "⏳ Заявка об оплате отправлена на ручную проверку.")
+    try:
+        bot.send_message(deal.get('seller_id'), f"⏳ Покупатель заявил об оплате сделки #{deal_code}. Ожидается проверка администратора.")
+    except Exception:
+        pass
+    log_to_channel(
+        f"💳 <b>Покупатель заявил об оплате</b>\n"
+        f"<b>Сделка:</b> <code>#{deal_code}</code>\n"
+        f"<b>Покупатель:</b> <code>{deal.get('buyer_id')}</code>\n"
+        f"<b>Продавец:</b> <code>{deal.get('seller_id')}</code>\n"
+        f"<b>Уведомление админам доставлено:</b> {'да' if delivered else 'нет'}"
+    )
+
+
+@bot.message_handler(commands=['info_deal'])
+@admin_only
+def info_deal_command(message):
+    parts = (message.text or '').split()
+    if len(parts) < 2:
+        bot.send_message(message.chat.id, "Использование: /info_deal КОД_СДЕЛКИ")
+        return
+    deal_code = parts[1].lstrip('#')
+    deal = orders.get(deal_code)
+    if not deal:
+        bot.send_message(message.chat.id, "Сделка не найдена.")
+        return
+    status_names = {
+        'open': 'Открыта',
+        'paid': 'Покупатель заявил об оплате — ожидает проверки',
+        'confirmed_payment': 'Оплата подтверждена',
+        'seller_claimed_transfer': 'Продавец заявил о передаче NFT',
+        'completed': 'Завершена'
+    }
+    text_value = (
+        f"🔷 <b>Информация о сделке #{deal_code}</b>\n\n"
+        f"<b>Статус:</b> {status_names.get(deal.get('status'), deal.get('status', 'неизвестен'))}\n"
+        f"<b>Создатель:</b> <code>{deal.get('creator_id', '—')}</code> ({deal.get('creator_role', '—')})\n"
+        f"<b>Покупатель:</b> <code>{deal.get('buyer_id') or 'не подключился'}</code>\n"
+        f"<b>Продавец:</b> <code>{deal.get('seller_id') or 'не подключился'}</code>\n"
+        f"<b>Описание:</b> {__import__('html').escape(str(deal.get('description', '—')))}\n"
+        f"<b>Сумма:</b> <code>{deal.get('amount', '—')} {amount_currency_label(deal.get('currency', ''))}</code>\n"
+        f"<b>Способ оплаты:</b> <code>{deal.get('payment_method') or 'не указан'}</code>\n"
+        f"<b>Создана:</b> <code>{deal.get('created_at', '—')}</code>"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    if deal.get('status') == 'paid':
+        markup.add(BlueButton("✅ Подтвердить оплату", callback_data=f"confirm_payment_by_admin_{deal_code}"))
+    bot.send_message(message.chat.id, text_value, parse_mode='HTML', reply_markup=markup)
+
+
+@bot.message_handler(commands=['add_admin'])
+@main_admin_only
+def add_admin_command(message):
+    parts = (message.text or '').split()
+    if len(parts) < 2:
+        bot.send_message(message.chat.id, "Использование: /add_admin TELEGRAM_ID")
+        return
+    try:
+        new_admin_id = int(parts[1])
+        if new_admin_id <= 0:
+            raise ValueError()
+    except ValueError:
+        bot.send_message(message.chat.id, "Укажите корректный числовой Telegram ID.")
+        return
+    if new_admin_id in ADMINS or new_admin_id in OWNERS:
+        bot.send_message(message.chat.id, "Этот пользователь уже является администратором или владельцем.")
+        return
+    ADMINS.append(new_admin_id)
+    save_data(ADMINS, 'admins.json')
+    bot.send_message(message.chat.id, f"✅ Администратор <code>{new_admin_id}</code> добавлен.\n\n{get_admins_list()}", parse_mode='HTML')
+
+
+@bot.message_handler(commands=['del_admin'])
+@main_admin_only
+def del_admin_command(message):
+    parts = (message.text or '').split()
+    if len(parts) < 2:
+        bot.send_message(message.chat.id, "Использование: /del_admin TELEGRAM_ID")
+        return
+    try:
+        target_id = int(parts[1])
+    except ValueError:
+        bot.send_message(message.chat.id, "Укажите корректный числовой Telegram ID.")
+        return
+    if target_id in OWNERS:
+        bot.send_message(message.chat.id, "Нельзя удалить владельца.")
+        return
+    if target_id not in ADMINS:
+        bot.send_message(message.chat.id, "Этот пользователь не найден в списке администраторов.")
+        return
+    ADMINS.remove(target_id)
+    save_data(ADMINS, 'admins.json')
+    bot.send_message(message.chat.id, f"✅ Администратор <code>{target_id}</code> удалён.\n\n{get_admins_list()}", parse_mode='HTML')
+
+
+@bot.message_handler(commands=['set_my_deals'])
+@admin_only
+def set_my_deals_command(message):
+    parts = (message.text or '').split()
+    if len(parts) < 2:
+        bot.send_message(message.chat.id, "Использование: /set_my_deals ЧИСЛО")
+        return
+    try:
+        count = int(parts[1])
+        if count < 0 or count > 1000000:
+            raise ValueError()
+    except ValueError:
+        bot.send_message(message.chat.id, "Укажите целое число от 0 до 1000000.")
+        return
+    user_id = str(message.from_user.id)
+    data.setdefault(user_id, {'successful_deals': 0})
+    previous = int(data[user_id].get('successful_deals', 0) or 0)
+    data[user_id]['successful_deals'] = count
+    data[user_id]['successful_deals_adjustment'] = {
+        'previous': previous, 'new': count, 'by': message.from_user.id,
+        'at': datetime.now().isoformat(), 'note': 'admin_manual_adjustment'
+    }
+    save_data(data, 'data.json')
+    bot.send_message(message.chat.id, f"✅ Ваш счётчик успешных сделок скорректирован: {previous} → {count}.")
+
 
 @bot.callback_query_handler(func=lambda call: call.data == 'exchange')
 def exchange_menu(call):
